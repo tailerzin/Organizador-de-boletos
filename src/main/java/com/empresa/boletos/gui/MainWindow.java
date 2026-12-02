@@ -21,7 +21,7 @@ public class MainWindow extends JFrame {
 
     private static final Color FUNDO = new Color(244, 247, 251);
     private static final Color AZUL_ESCURO = new Color(28, 48, 76);
-    private static final Color AZUL = new Color(42, 99, 171);
+    private static final Color AZUL = new Color(28, 67, 116);
     private static final Color TEXTO = new Color(38, 50, 66);
     private static final Color TEXTO_SECUNDARIO = new Color(105, 119, 137);
     private static final Color BORDA = new Color(222, 229, 237);
@@ -266,6 +266,7 @@ public class MainWindow extends JFrame {
         botao.setBackground(primario ? AZUL : Color.WHITE);
         botao.setFocusPainted(false);
         botao.setOpaque(true);
+        botao.setContentAreaFilled(true);
         botao.setBorder(BorderFactory.createCompoundBorder(
                 new LineBorder(primario ? AZUL : BORDA, 1, false), new EmptyBorder(7, 12, 7, 12)));
         botao.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
@@ -402,7 +403,8 @@ public class MainWindow extends JFrame {
                     } else {
                         estado.setForeground(VERDE);
                         estado.setText("Concluído · " + resumo.identificados + " identificados · "
-                                + resumo.naoIdentificados + " para revisar · " + resumo.comErro + " erros");
+                                + resumo.naoIdentificados + " para revisar · " + resumo.comAviso
+                                + " com aviso · " + resumo.comErro + " erros");
                     }
                 } catch (Exception e) {
                     estado.setForeground(new Color(177, 76, 58));

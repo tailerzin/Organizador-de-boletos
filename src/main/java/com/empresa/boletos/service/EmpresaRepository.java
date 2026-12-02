@@ -138,16 +138,6 @@ public class EmpresaRepository {
         return empresas;
     }
 
-    public Empresa buscarPorCnpj(String cnpjDigitos) {
-        if (cnpjDigitos == null || cnpjDigitos.isEmpty()) return null;
-        for (Empresa e : empresas) {
-            if (e.getCnpj().equals(cnpjDigitos)) {
-                return e;
-            }
-        }
-        return null;
-    }
-
     /** Como buscarPorCnpj, mas retorna TODAS as linhas com esse CNPJ — uma empresa pode ter
      *  várias linhas (uma por tributo/parcelamento), igual acontece na busca por nome. */
     public List<Empresa> buscarTodasPorCnpj(String cnpjDigitos) {
@@ -161,8 +151,6 @@ public class EmpresaRepository {
         return encontrados;
     }
 
-    /** Retorna TODAS as linhas cujo nome aparece no texto do documento (pode ter mais de uma). */
-    /** Retorna TODAS as linhas cujo nome aparece no texto do documento (pode ter mais de uma). */
     /** Retorna TODAS as linhas cujo nome aparece no texto do documento (pode ter mais de uma).
      *  Ignora anotações entre parênteses (ex: "(Lucro Real)") e pontuação (pontos/vírgulas) na
      *  hora de comparar, já que essas diferenças existem na planilha mas não no PDF. */

@@ -6,7 +6,7 @@
 
     <groupId>com.empresa</groupId>
     <artifactId>boletos-organizer</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <packaging>jar</packaging>
 
     <properties>
@@ -48,11 +48,23 @@
             <artifactId>commons-io</artifactId>
             <version>2.17.0</version>
         </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.11.4</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
         <finalName>boletos-organizer</finalName>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.2</version>
+            </plugin>
             <!-- Gera um único JAR "fat jar" com todas as dependências, pronto para jpackage -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

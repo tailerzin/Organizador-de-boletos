@@ -1,7 +1,9 @@
 package com.empresa.boletos.service;
 
+import com.empresa.boletos.model.DocumentoExtraido;
 import com.empresa.boletos.model.DocumentoFiscal;
 import com.empresa.boletos.model.Empresa;
+import com.empresa.boletos.model.TipoParcelamento;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,16 +13,13 @@ import java.util.List;
 import java.util.function.Consumer;
 
 public class ProcessamentoService {
-
     private final EmpresaRepository empresaRepository;
     private final PdfTextExtractor extractor;
     private final DocumentParser parser;
     private final FileOrganizer organizer;
 
-    public ProcessamentoService(EmpresaRepository empresaRepository,
-                                PdfTextExtractor extractor,
-                                DocumentParser parser,
-                                FileOrganizer organizer) {
+    public ProcessamentoService(EmpresaRepository empresaRepository, PdfTextExtractor extractor,
+                                DocumentParser parser, FileOrganizer organizer) {
         this.empresaRepository = empresaRepository;
         this.extractor = extractor;
         this.parser = parser;
@@ -32,11 +31,11 @@ public class ProcessamentoService {
         public int identificados;
         public int naoIdentificados;
         public int comErro;
+        public int comAviso;
     }
 
     public Resumo processarPasta(Path pastaEntrada, Consumer<String> logger) throws IOException {
         Resumo resumo = new Resumo();
-
         List<Path> pdfs = listarPdfs(pastaEntrada);
         resumo.totalArquivos = pdfs.size();
         logger.accept(pdfs.size() + " arquivo(s) PDF encontrado(s) em " + pastaEntrada);
@@ -50,140 +49,127 @@ public class ProcessamentoService {
                         + " (arquivo mantido na pasta de entrada)");
             }
         }
-
         logger.accept(String.format(
-                "Concluído. Identificados: %d | Não identificados: %d | Erros: %d",
-                resumo.identificados, resumo.naoIdentificados, resumo.comErro));
-
+                "Concluído. Identificados: %d | Não identificados: %d | Com aviso: %d | Erros: %d",
+                resumo.identificados, resumo.naoIdentificados, resumo.comAviso, resumo.comErro));
         return resumo;
     }
 
     private void processarArquivo(Path pdfPath, Resumo resumo, Consumer<String> logger) throws IOException {
         logger.accept("Processando: " + pdfPath.getFileName());
-
         DocumentoFiscal doc = new DocumentoFiscal();
         doc.setArquivoOriginal(pdfPath);
 
         PdfTextExtractor.Resultado resultado = extractor.extrair(pdfPath.toFile());
-        doc.setTextoExtraido(resultado.texto);
         doc.setTextoViaOcr(resultado.viaOcr);
+        if (resultado.viaOcr) logger.accept("  -> texto extraído via OCR (PDF parece escaneado)");
 
-        if (resultado.viaOcr) {
-            logger.accept("  -> texto extraído via OCR (PDF parece escaneado)");
-        }
-
-        String cnpj = parser.extrairCnpj(resultado.texto);
-        String tributoDetectado = parser.detectarTipoTributo(resultado.texto);
-        String numeroParcelamento = parser.extrairNumeroParcelamento(resultado.texto);
-        boolean documentoDarf = resultado.texto != null
-                && resultado.texto.toUpperCase(java.util.Locale.ROOT).contains("DARF");
-
-        doc.setCnpjEncontrado(cnpj);
-        doc.setNumeroParcela(parser.extrairNumeroParcela(resultado.texto));
-        doc.setDataVencimento(parser.extrairDataVencimento(resultado.texto));
-        doc.setPeriodoApuracao(parser.extrairPeriodoApuracao(resultado.texto));
-        doc.setTipoTributoDetectado(tributoDetectado);
-        doc.setNumeroParcelamentoExtraido(numeroParcelamento);
-
-        Empresa empresa = null;
-        if (cnpj != null) {
-            List<Empresa> porCnpj = empresaRepository.buscarTodasPorCnpj(cnpj);
-            empresa = escolherMelhorCandidato(porCnpj, tributoDetectado, numeroParcelamento, documentoDarf);
-        }
-        if (empresa == null) {
-            List<Empresa> candidatos = empresaRepository.buscarTodasPorNomeNoTexto(resultado.texto);
-            empresa = escolherMelhorCandidato(candidatos, tributoDetectado, numeroParcelamento, documentoDarf);
-        }
+        DocumentoExtraido extraido = parser.extrair(resultado.texto);
+        doc.setExtraido(extraido);
+        List<String> avisos = new ArrayList<>(extraido.avisos());
+        List<Empresa> candidatos = buscarCandidatos(extraido, resultado.texto);
+        Empresa empresa = escolherCandidato(candidatos, extraido, avisos);
         doc.setEmpresa(empresa);
-        if (empresa != null) {
-            doc.setNomeParaArquivo(empresaRepository.getNomeCanonico(empresa));
-        }
+        if (empresa != null) doc.setNomeParaArquivo(empresaRepository.getNomeCanonico(empresa));
 
-        if (empresa != null) {
-            resumo.identificados++;
-            String tipoDetectadoNormalizado = normalizarTributo(tributoDetectado);
-            String tributoExibido = "SIMPLIFICADO".equals(tipoDetectadoNormalizado)
-                    ? "Simplificado"
-                    : "PGFN".equals(tipoDetectadoNormalizado) ? "PGFN" : empresa.getTributo();
-            logger.accept("  -> identificado: " + empresa.getNome() + " (" + tributoExibido + ")");
-        } else {
+        for (String aviso : avisos) logger.accept("  -> ATENÇÃO: " + aviso);
+        if (!avisos.isEmpty()) resumo.comAviso++;
+
+        if (empresa == null) {
             resumo.naoIdentificados++;
-            logger.accept("  -> NÃO identificado (CNPJ: " + (cnpj != null ? cnpj : "não encontrado") + ")");
+            logger.accept("  -> NÃO identificado por CNPJ ou nome");
+        } else {
+            resumo.identificados++;
+            String tributoExibido = extraido.tipo() != null
+                    ? extraido.tipo().getRotulo() : empresa.getTributo();
+            logger.accept("  -> identificado: " + empresa.getNome() + " (" + tributoExibido + ")");
         }
 
         Path destino = organizer.organizar(doc);
         logger.accept("  -> movido para: " + destino);
     }
 
-    /**
-     * Quando o mesmo nome bate em várias linhas da planilha (empresa com mais de um
-     * tributo/parcelamento), desempata nesta ordem de prioridade:
-     *   1) número de parcelamento extraído do PDF == número de parcelamento da linha (mais específico)
-     *   2) tributo detectado no texto do PDF == tributo da linha
-     *   3) em DARF sem tipo detectado, uma linha Simplificado quando todos os candidatos têm o mesmo CNPJ
-     *   4) primeira linha encontrada (comportamento antigo, usado só quando nada mais ajuda)
-     */
-    private Empresa escolherMelhorCandidato(List<Empresa> candidatos, String tributoDetectado,
-                                            String numeroParcelamento, boolean documentoDarf) {
+    private List<Empresa> buscarCandidatos(DocumentoExtraido extraido, String texto) {
+        // CNPJ é a chave principal; procura pelo nome só quando o texto não trouxe CNPJ utilizável.
+        List<Empresa> porCnpj = new ArrayList<>();
+        for (String cnpj : extraido.cnpjs()) {
+            for (Empresa empresa : empresaRepository.buscarTodasPorCnpj(cnpj)) {
+                if (!porCnpj.contains(empresa)) porCnpj.add(empresa);
+            }
+        }
+        if (!porCnpj.isEmpty()) return porCnpj;
+        return empresaRepository.buscarTodasPorNomeNoTexto(texto);
+    }
+
+    private Empresa escolherCandidato(List<Empresa> candidatos, DocumentoExtraido extraido,
+                                      List<String> avisos) {
         if (candidatos.isEmpty()) return null;
-        if (candidatos.size() == 1) return candidatos.get(0);
 
-        if (numeroParcelamento != null && !numeroParcelamento.isBlank()) {
-            String digitosPdf = numeroParcelamento.replaceAll("[^0-9]", "");
-            for (Empresa e : candidatos) {
-                String digitosPlanilha = e.getNumeroParcelamento().replaceAll("[^0-9]", "");
-                if (!digitosPlanilha.isEmpty() && digitosPdf.equals(digitosPlanilha)) {
-                    return e;
-                }
+        // Primeiro restringe pelo número do acordo, depois pelo tipo lido no próprio documento.
+        List<Empresa> atuais = new ArrayList<>(candidatos);
+        if (extraido.acordo() != null) {
+            String acordoPdf = digitos(extraido.acordo());
+            List<Empresa> porAcordo = atuais.stream()
+                    .filter(e -> !digitos(e.getNumeroParcelamento()).isEmpty()
+                            && acordoPdf.equals(digitos(e.getNumeroParcelamento())))
+                    .toList();
+            if (!porAcordo.isEmpty()) atuais = new ArrayList<>(porAcordo);
+        }
+
+        if (extraido.tipo() != null) {
+            List<Empresa> porTipo = atuais.stream()
+                    .filter(e -> tipoPlanilhaCorresponde(e.getTributo(), extraido.tipo()))
+                    .toList();
+            if (!porTipo.isEmpty()) {
+                atuais = new ArrayList<>(porTipo);
+            } else {
+                boolean existeLinhaDoTipo = candidatos.stream()
+                        .anyMatch(e -> tipoPlanilhaCorresponde(e.getTributo(), extraido.tipo()));
+                if (!existeLinhaDoTipo) avisos.add("tipo " + extraido.tipo().getRotulo()
+                        + " reconhecido no PDF, mas sem linha correspondente na planilha");
             }
         }
 
-        if (tributoDetectado != null) {
-            String alvo = normalizarTributo(tributoDetectado);
-            for (Empresa e : candidatos) {
-                if (normalizarTributo(e.getTributo()).equals(alvo)) {
-                    return e;
-                }
-            }
+        if (atuais.size() == 1) return atuais.get(0);
+        if (todosMesmoCnpj(atuais)) {
+            avisos.add("desempate da linha da planilha inconclusivo; usada a primeira linha da empresa");
+            return atuais.get(0);
         }
-
-        // Alguns DARFs Simplificados não trazem a palavra "Simplificado" no texto extraído.
-        // Se a extração do tipo falhou, e os candidatos são linhas da mesma empresa, prefira
-        // a linha Simplificado quando ela existir em vez de escolher outra linha por ordem.
-        if (tributoDetectado == null && documentoDarf && todosMesmoCnpj(candidatos)) {
-            for (Empresa e : candidatos) {
-                if (normalizarTributo(e.getTributo()).contains("SIMPLIFICADO")) {
-                    return e;
-                }
-            }
-        }
-
-        return candidatos.get(0);
+        avisos.add("mais de uma empresa corresponde ao documento; identificação omitida");
+        return null;
     }
 
-    private boolean todosMesmoCnpj(List<Empresa> candidatos) {
-        String cnpj = candidatos.get(0).getCnpj();
+    private boolean tipoPlanilhaCorresponde(String tributo, TipoParcelamento tipo) {
+        if (tributo == null || tipo == null) return false;
+        String planilha = normalizar(tributo);
+        String esperado = normalizar(tipo.getRotulo());
+        if (tipo == TipoParcelamento.SIMPLES_NACIONAL) {
+            return planilha.equals(esperado) || planilha.equals("SIMPLESNACIONAL");
+        }
+        return planilha.equals(esperado);
+    }
+
+    private boolean todosMesmoCnpj(List<Empresa> empresas) {
+        if (empresas.isEmpty()) return false;
+        String cnpj = empresas.get(0).getCnpj();
         if (cnpj.isBlank()) return false;
-        for (Empresa e : candidatos) {
-            if (!cnpj.equals(e.getCnpj())) return false;
-        }
-        return true;
+        return empresas.stream().allMatch(e -> cnpj.equals(e.getCnpj()));
     }
 
-    private String normalizarTributo(String tributo) {
-        if (tributo == null) return "";
-        return tributo.toUpperCase().replaceAll("[^A-Z0-9]", "");
+    private String digitos(String valor) {
+        return valor == null ? "" : valor.replaceAll("[^0-9]", "");
+    }
+
+    private String normalizar(String valor) {
+        return valor == null ? "" : valor.toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "");
     }
 
     private List<Path> listarPdfs(Path pasta) throws IOException {
         List<Path> lista = new ArrayList<>();
-        if (!Files.exists(pasta)) {
-            return lista;
-        }
+        if (!Files.exists(pasta)) return lista;
         try (var stream = Files.list(pasta)) {
-            stream.filter(p -> p.toString().toLowerCase().endsWith(".pdf"))
-                    .sorted()
-                    .forEach(lista::add);
+            stream.filter(p -> p.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".pdf"))
+                    .sorted().forEach(lista::add);
         }
         return lista;
     }
